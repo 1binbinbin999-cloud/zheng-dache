@@ -899,3 +899,12 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 聊天服务：服务重起于 21:33 CST（进程 PID 3547，setsid 形式，第 23 次的教训）；/health 当即 ok=true。第一次 /chat 在重起后约 21:33 通过（事件链 latency 5.6 秒，未触发 model_unavailable）；我本次核实调用 22:12 CST 也一次通过（服务端 latency 5.7 秒，curl 全程 5.8 秒；curl 超时设 300 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
 - 验证：/health ok=true、router_mode=live、model_present=true（models 列有 nomic-embed-text:latest 与 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是阿里云自主研发的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 5.7s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701（486MB）与 nomic-embed-text 0a109f422b47（389MB）均在跑。根盘剩 6.2G。
 - 本轮小教训：无。J1 第四修复轮的文件（server.py、tests/test_int_1.py、集成轮-J1-记录.md、回归日志）全程未动、未提交；换机时正在跑的回归被中断，恢复后由修复子代理自行处理。
+
+## 第一百一十一次换机重起补充（2026-12-02 约 05:30 CST 换机，约 06:15 CST 恢复完成）
+
+- 编号依据：`git log` 核对，仓库里最新提交仍是第 110 次（8643c69，约 21:33 完成）；本次换机时间按本机 boot（2026-12-02 05:30:15 CST，machine-id 0889e90d20aa436b8678ab51861b79a1）计，即第 133 台机器；本次是第 111 次恢复。注意：第 110 次恢复约 21:33 刚完成，之后约 02:01 换成第 131 台、约 03:40 换成第 132 台、约 05:30 又换成第 133 台，中间两台均未及恢复就换掉了（03:11–05:11 各轮均只记录、未开始恢复）；恢复全程未再换机（收尾核对 machine-id 未变）。
+- 本次恢复由 J1 第四修复轮虚拟机重测的子代理按 README 快路（trimmed v18 脚本）完成，我只做核实与记录：0.5b 家目录拷回（a8b0c5157701）、nomic 本轮未拉（子代理按简报跳过；聊天服务不需要 nomic）、7b 故意未拉（拆任务走 7b 尚未落地）；`04_源代码/jarvis-s2-2/config.yaml` 里 `providers.ollama-local.model` 已是 `qwen2.5:0.5b`（108 次提交的改动），本轮 config.yaml 无改动。
+- 模型：`ollama list` 只有 qwen2.5:0.5b a8b0c5157701（家目录拷回，397MB），digest 与 S2-4 一致。
+- 聊天服务：服务重起于约 06:15 CST（setsid 形式，第 23 次的教训）；/health 当即 ok=true。第一次 /chat 在重起后通过（4.8 秒，未触发 model_unavailable）；我本次核实调用 06:23 CST 也一次通过（服务端 latency 2.3 秒；curl 超时设 300 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
+- 验证：/health ok=true、router_mode=live、model_present=true（models 列只有 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“你好，我是来自阿里云的Qwen模型，我叫通义千问。”（model=ollama-local，tokens 35/19，耗时 2.3s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑。根盘剩 6.6G。
+- 本轮小教训：无。J1 第四修复轮虚拟机重测（21 轮全绿，BUG-1 3/3、BUG-2 2/2、BUG-4 7/7、C-5 写侧去重通过、P4 test_4 与 J1 套件 38/38 全绿）在本机 18001 临时端口完成；注意 test_p4.py 的 fresh_db() 会清空同一复制件的对话库（已记入重测汇总，原始逐轮记录未丢）。
