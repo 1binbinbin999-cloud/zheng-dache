@@ -890,3 +890,12 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 聊天服务：0.5b 就位后才起（setsid 形式，第 23 次的教训）。起服务那次 exec 报 output_drain_timeout，是已知情况（第 25 次的教训：server.py 子进程还在跑，不是起失败），/health 当即 ok=true，不用杀它。第一次 /chat 一次通过（服务端 latency 6.5 秒，curl 全程 6.6 秒；curl 超时设 300 秒），未触发 model_unavailable；model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
 - 验证：/health ok=true、router_mode=live、model_present=true（models 列只有 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是来自阿里云的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 6.5s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑（486MB，100% CPU）。根盘剩 6.6G。
 - 本轮小教训：无。
+
+## 第一百一十次换机重起补充（2026-12-01 约 21:30 CST 换机，约 21:33 CST 恢复完成）
+
+- 编号依据：`git log` 核对，仓库里最新提交仍是第 109 次（3f4e29c，约 19:57 完成）；本次换机时间按本机 boot（2026-12-01 21:29:50 CST，btime 1796131790，machine-id a525746a0bab47f6bd3708ebf7e2f244）计，即第 129 台机器；本次是第 110 次恢复。注意：第 109 次恢复约 19:57 刚完成，约 21:30 机器就换了，恢复作废，记录已推送未丢；恢复全程未再换机（收尾核对 machine-id 未变）。
+- 本次恢复由 J1 第四修复轮的子代理按 README 快路（v18 脚本）完成，我只做核实与记录，未重做恢复步骤：0.5b 家目录拷回（a8b0c5157701）、nomic-embed-text 重拉（0a109f422b47，274MB）、7b 故意未拉（拆任务走 7b 尚未落地）；`04_源代码/jarvis-s2-2/config.yaml` 里 `providers.ollama-local.model` 已是 `qwen2.5:0.5b`（108 次提交的改动），本轮 config.yaml 无改动，只提交 README.md。
+- 模型：qwen2.5:0.5b a8b0c5157701（家目录拷回，397MB）、nomic-embed-text 0a109f422b47（重拉，274MB），digest 与 S2-4 一致；`ollama list` 只有这两个模型（7b 本轮未拉）。
+- 聊天服务：服务重起于 21:33 CST（进程 PID 3547，setsid 形式，第 23 次的教训）；/health 当即 ok=true。第一次 /chat 在重起后约 21:33 通过（事件链 latency 5.6 秒，未触发 model_unavailable）；我本次核实调用 22:12 CST 也一次通过（服务端 latency 5.7 秒，curl 全程 5.8 秒；curl 超时设 300 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
+- 验证：/health ok=true、router_mode=live、model_present=true（models 列有 nomic-embed-text:latest 与 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是阿里云自主研发的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 5.7s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701（486MB）与 nomic-embed-text 0a109f422b47（389MB）均在跑。根盘剩 6.2G。
+- 本轮小教训：无。J1 第四修复轮的文件（server.py、tests/test_int_1.py、集成轮-J1-记录.md、回归日志）全程未动、未提交；换机时正在跑的回归被中断，恢复后由修复子代理自行处理。
