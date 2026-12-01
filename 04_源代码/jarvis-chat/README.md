@@ -877,3 +877,16 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 聊天服务：0.5b 就位后才起（setsid 形式，第 23 次的教训）。起服务那次 exec 报 output_drain_timeout，是已知情况（第 25 次的教训：server.py 子进程还在跑，不是起失败），/health 当即 ok=true，不用杀它。第一次 /chat 一次通过（服务端 latency 6.6 秒，curl 全程 6.7 秒；curl 超时设 300 秒），未触发 model_unavailable；model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
 - 验证：/health ok=true、router_mode=live、model_present=true（models 列只有 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是Qwen，由阿里云研发的超大规模语言模型，具备理解和生成自然语言的能力。”（model=ollama-local，tokens 35/22，耗时 6.6s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑（486MB，100% CPU）。根盘剩 7.0G。
 - 本轮小教训：无。
+
+## 第一百零九次换机重起补充（2026-12-01 约 19:26 CST 换机，约 19:56 CST 恢复完成）
+
+- 编号依据：`git log` 核对，仓库里最新提交仍是第 108 次（681163b，约 17:54 完成）；本次换机时间按本机 boot（2026-12-01 19:25:59 CST，machine-id 226a3763d2e5471e951b7a0128fb6039）计，即第 128 台机器；本次是第 109 次恢复。注意：第 108 次恢复约 17:54 刚完成，约 19:26 机器就换了，恢复作废，记录已推送未丢；恢复全程未再换机（收尾核对 machine-id 未变）。
+- 本次与 108 次相同：按 2026-12-01 J1 决定，聊天走 0.5b 快速档，拆任务走 7b 尚未落地——本轮只恢复 0.5b，不拉 7b、不拉 nomic；`04_源代码/jarvis-s2-2/config.yaml` 里 `providers.ollama-local.model` 已是 `qwen2.5:0.5b`（108 次提交的改动），本轮 config.yaml 无改动，只提交 README.md。
+- zstd 本次已装（1.5.5），开机无 apt 锁进程；cogentco 仍在源里，全程没走 apt 所以没删——下次如需 apt 仍须按 README 重删（源文件是 nobody 拥有的 overlay metacopy，就地改写会报 Permission denied，第 27 次的教训）。
+- 其余老步骤一次走通：本地包 sha256 已验 1df9d622…，`zstd -dc` 流式解压到 /usr/local，Ollama 0.40.17；useradd 按官方形式一次建对（`useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama`，uid 999，带 `-m -d`；另加 video/render 组，第 21 次的坑没重现）；systemd 服务 + 代理 drop-in（取自 /etc/environment），服务第一次起就 active；0.5b 家目录拷回并 `chown -R ollama:ollama`（拷内容，未触发 models/models 嵌套坑，`ollama list` 当即见到 0.5b）。
+- 这次 tar 包解出来的 `/usr/local/lib/ollama` 权限直接就是 755（chmod 前已核），llama-server 以 ollama 用户一次跑通（version 0.9.0-dev，build 1，commit 17701e48d）；770 的教训仍保留——装完先看权限、先以 ollama 用户跑一次 llama-server --version 再往下走，别赌。
+- 磁盘时序（第二十次的教训）：开局根盘剩 6.9G；cuda_v12/v13 + vulkan 藏在 /usr/local/lib/ollama 里（约 2.4G：cuda_v12 1.3G、cuda_v13 1.1G、vulkan 39M，清之前核过 /dev/nvidia* 与 /proc/driver/nvidia 均不存在），装完 Ollama 后先清、清后剩 6.8G；0.5b 已拷回、无需重拉，全程未触发 ENOSPC。
+- 模型：qwen2.5:0.5b a8b0c5157701（家目录拷回，397MB），digest 与 S2-4 一致；`ollama list` 只有 0.5b 一个模型（7b 与 nomic 本轮未拉，拆任务走 7b 尚未落地）。
+- 聊天服务：0.5b 就位后才起（setsid 形式，第 23 次的教训）。起服务那次 exec 报 output_drain_timeout，是已知情况（第 25 次的教训：server.py 子进程还在跑，不是起失败），/health 当即 ok=true，不用杀它。第一次 /chat 一次通过（服务端 latency 6.5 秒，curl 全程 6.6 秒；curl 超时设 300 秒），未触发 model_unavailable；model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
+- 验证：/health ok=true、router_mode=live、model_present=true（models 列只有 qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是来自阿里云的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 6.5s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑（486MB，100% CPU）。根盘剩 6.6G。
+- 本轮小教训：无。
