@@ -917,3 +917,13 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 聊天服务：服务重起于约 18:12 CST（nohup python3 server.py，PID 9842）；/health 当即 ok=true。第一次 /chat 在重起后通过（服务端 latency 4.657 秒，未触发 model_unavailable）；我本次核实调用 18:40 CST 也一次通过（服务端 latency 6.6 秒；curl 超时设 300 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
 - 验证：/health ok=true、router_mode=live、model_present=true（models 列有 nomic-embed-text:latest、qwen2.5:7b、qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是阿里云自主研发的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 6.6s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑。根盘剩 1.9G。
 - 本轮小教训：18:11 快照轮在我恢复中途核实过本机，当时只见 0.5b、/chat 已通（6.3 秒），属恢复进行中的中间态，不是少模型；7b 与 nomic 随后拉完，三模型齐全才算恢复完成。
+
+## 第一百一十三次换机重起补充（2026-12-04 约 10:09 CST 换机，约 12:40 CST 恢复完成）
+
+- 编号依据：`git log` 核对，仓库里最新提交仍是第 112 次（b1acc09，2026-12-02 约 19:08 完成）；本次换机时间按本机 boot（2026-12-04 10:09:52 CST，machine-id b83bf996162049748b74f393e3b5b170）计，即第 170 台机器；本次是第 113 次恢复。注意：第 112 次恢复 2026-12-02 约 19:08 完成，之后约 08:03 换成第 167 台、约 08:33 换成第 168 台、约 08:56 换成第 169 台、约 10:09 换成第 170 台，中间三台均未及恢复就换掉了（各轮均只记录、未开始恢复）；恢复全程未再换机（收尾核对 machine-id 未变）。
+- 本次特殊：Ollama 与三模型已在 11:12–11:42 CST 由先行恢复装好（ollama serve 03:12 UTC 起，`ollama list` 三模型齐全，/health ok、/chat 首测 6.9 秒通过，见 11:41 快照轮日志），但聊天服务在 12:11 前停了（server.log 仅有 11:12 启动记录，进程已不在，/health 连接被拒）；我本次只重起服务并重新验证，未重装 Ollama、未重拉模型。服务停的原因未查到确证——推测先行恢复用普通 nohup 起服务、被 exec 会话清理杀掉（第 23/25 次的教训）；本次用 setsid 形式重起。
+- 先行恢复已做完的部分（本轮未动，只核实）：Ollama 0.40.17 在，ollama 用户与 systemd 服务 + 代理 drop-in 在，服务 active；`04_源代码/jarvis-s2-2/config.yaml` 里 `providers.ollama-local.model` 已是 `qwen2.5:0.5b`（J1 决定聊天走 0.5b 快速档），本轮 config.yaml 无改动，只提交 README.md。
+- 模型：`ollama list` 三模型齐全——qwen2.5:0.5b a8b0c5157701（397MB）、qwen2.5:7b 845dbda0ea48（4.7GB）、nomic-embed-text 0a109f422b47（274MB），digest 与 S2-4 一致。
+- 聊天服务：服务重起于约 12:39 CST（setsid 形式，PID 20056，第 23 次的教训）；/health 当即 ok=true。第一次 /chat 在先行恢复时通过（6.9 秒，未触发 model_unavailable）；我本次核实调用 12:40 CST 也一次通过（服务端 latency 5.389 秒，curl 全程 5.6 秒；curl 超时设 180 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
+- 验证：/health ok=true、router_mode=live、model_present=true（models 列有 nomic-embed-text:latest、qwen2.5:7b、qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是来自阿里云的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 5.4s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑（486MB，100% CPU）。根盘剩 2.0G。
+- 本轮小教训：先行恢复的服务没撑过一小时就停了，疑似普通 nohup 起法被会话清理杀掉；重起务必用 setsid 形式。J1 第五修复轮的文件（server.py、tests/test_int_1.py、集成轮-J1-记录.md）全程未动、未提交——用户 2026-12-04 12:32 定“先不发”，本次只提交 README.md。
