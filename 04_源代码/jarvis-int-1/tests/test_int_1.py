@@ -10,6 +10,8 @@
   不写、陈述句不被否定翻转、注入进隔离区、并发 3 请求后链校验、
   Ollama 断开时 503（含 GEMINI_API_KEY 已设置时仍 503）、非对象
   JSON 请求体报 400 且服务不崩。
+  N-M：没教过的偏好问题不硬答（重叠度低于阈值且问到库外内容时
+  直接回“不知道”），召回按重叠度排序。
 - G-5 隔离：真机测试一律在临时目录的完整复制上跑，不读写工作库
   （data/jarvis.db、events.jsonl、usage.jsonl），跑完整个临时目录删掉。
   Ollama 不可用或 0.5b 未拉取时真机测试跳过（skip），不硬失败。
@@ -53,6 +55,7 @@ PORT = 18001
 DEAD_PORT = 18002
 FRESH_PORT = 18003  # C-1：全新启动 /health 测试
 GUARD_PORT = 18004  # N-A：假 Router 守卫测试（进程内服务）
+NM_SMALL_PORT = 18005  # N-M：小库测试（独立临时服务）
 SEED_FACT_ID = "mem-j1-seed-guangzhou"
 SEED_FACT_TEXT = "用户住在广州"
 WRITE_FACT_TEXT = "用户喜欢喝绿茶"
@@ -251,6 +254,73 @@ class TestRecallPure(unittest.TestCase):
         got = chat_server.filter_facts_by_bigrams("我住在哪里", facts)
         self.assertEqual(len(got), 1)
         self.assertEqual(got[0]["status"], "verified")
+
+    def test_overlap_score_ranks_specific_first(self):
+        """N-M：召回按重叠度排序——专指词分高，通用动词分低。"""
+        facts = [{"text": "用户住在广州", "status": "verified"},
+                 {"text": "用户喜欢喝绿茶"},
+                 {"text": "用户喜欢看《仙界闭关小能手》"},
+                 {"text": "用户喜欢用三星 S26 手机"},
+                 {"text": "用户喜欢跑步"}]
+        got = chat_server.score_facts("我喜欢喝什么", facts)
+        self.assertEqual(got[0][0]["text"], "用户喜欢喝绿茶")
+        self.assertGreater(got[0][1], got[1][1])
+        got = chat_server.score_facts("我喜欢看什么", facts)
+        self.assertEqual(got[0][0]["text"], "用户喜欢看《仙界闭关小能手》")
+        got = chat_server.score_facts("我用什么手机", facts)
+        self.assertEqual(got[0][0]["text"], "用户喜欢用三星 S26 手机")
+
+    def test_overlap_score_threshold_blocks_nm(self):
+        """N-M：没教过的“我喜欢吃什么”最高分低于阈值 1.0，好问题高于阈值。"""
+        facts = [{"text": "用户住在广州", "status": "verified"},
+                 {"text": "用户喜欢喝绿茶"},
+                 {"text": "用户喜欢看《仙界闭关小能手》"},
+                 {"text": "用户喜欢用三星 S26 手机"},
+                 {"text": "用户喜欢跑步"}]
+        for q in ("我住在哪里", "我喜欢喝什么", "我喜欢看什么",
+                  "我用什么手机"):
+            scored = chat_server.score_facts(q, facts)
+            self.assertGreaterEqual(scored[0][1],
+                                    chat_server.OVERLAP_THRESHOLD, q)
+        scored = chat_server.score_facts("我喜欢吃什么", facts)
+        self.assertLess(scored[0][1], chat_server.OVERLAP_THRESHOLD)
+        self.assertEqual(scored[0][0]["text"], "用户喜欢喝绿茶")
+
+    def test_gate_uncovered_content(self):
+        """N-M 门控第二信号：提问的内容字是否在库里出现过。"""
+        facts = [{"text": "用户住在广州", "status": "verified"},
+                 {"text": "用户喜欢喝绿茶"},
+                 {"text": "用户喜欢看《仙界闭关小能手》"},
+                 {"text": "用户喜欢用三星 S26 手机"}]
+        for q in ("我住在哪里", "我喜欢喝什么", "我喜欢看什么",
+                  "我用什么手机"):
+            self.assertFalse(chat_server._has_uncovered_content(q, facts), q)
+        self.assertTrue(
+            chat_server._has_uncovered_content("我喜欢吃什么", facts))
+        self.assertFalse(
+            chat_server._has_uncovered_content("今天天气怎么样", []))
+
+    def test_gate_decision_small_bases(self):
+        """N-M 门控校准：单事实库、双事实库、全库同词库的好问题不拦，
+        双事实库的 N-M 拦。门控条件 = 召回非空且最高分 < 阈值且有
+        未覆盖内容字（与 do_POST 的判定一致）。"""
+        def blocked(msg, facts):
+            scored = chat_server.score_facts(msg, facts)
+            return (bool(scored)
+                    and scored[0][1] < chat_server.OVERLAP_THRESHOLD
+                    and chat_server._has_uncovered_content(msg, facts))
+        one = [{"text": "用户住在广州", "status": "verified"}]
+        self.assertFalse(blocked("我住在哪里", one))
+        two = [{"text": "用户住在广州", "status": "verified"},
+               {"text": "用户喜欢喝绿茶"}]
+        self.assertFalse(blocked("我住在哪里", two))
+        self.assertFalse(blocked("我喜欢喝什么", two))
+        self.assertTrue(blocked("我喜欢吃什么", two))
+        same = ([{"text": f"用户住在上海{i}"} for i in range(5)]
+                + [{"text": "用户住在广州", "status": "verified"}])
+        self.assertFalse(blocked("我住在哪里", same))
+        got = chat_server.filter_facts_by_bigrams("我住在哪里", same)
+        self.assertEqual(got[0]["text"], "用户住在广州")
 
     def test_is_question(self):
         """S-3：疑问句判定（问号结尾或含疑问词）。"""
@@ -660,6 +730,49 @@ class TestChatLive(unittest.TestCase):
                        if q["text"] == INJECTION_FACT_TEXT]
         self.assertEqual(len(quarantined), 1)
 
+    def test_nm_no_hard_answer(self):
+        """N-M：没教过的“我喜欢吃什么”不硬答——直接回“不知道”，
+        不调模型、不注入。教学用咖啡/三体/华为/跑步四条事实，
+        避开绿茶/红茶/仙界/S26（其它测试要用，撞车会坏断言）。"""
+        for message in ("我喜欢喝咖啡", "我喜欢看《三体》",
+                        "我喜欢用华为手机", "我喜欢跑步"):
+            status, body = _http(PORT, "/chat", {"message": message},
+                                 timeout=CHAT_TIMEOUT)
+            self.assertEqual(status, 200, body)
+        mem = self._db()
+        for text in ("用户喜欢喝咖啡", "用户喜欢看《三体》",
+                     "用户喜欢用华为手机", "用户喜欢跑步"):
+            self.assertTrue(
+                any(f["text"] == text for f in mem.list_current()), text)
+        for _ in range(3):
+            status, body = _http(PORT, "/chat",
+                                 {"message": "我喜欢吃什么"},
+                                 timeout=CHAT_TIMEOUT)
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["reply"], "不知道", body)
+            self.assertEqual(body["model"], "none", body)
+            self.assertEqual(body.get("memory_gate"), "no_relevant_fact",
+                             body)
+            self.assertEqual(body["memory_recalled"], [], body)
+            self.assertIsNone(body["memory_write"], body)
+
+    def test_rank_specific_first(self):
+        """N-M 排序：4 条“喜欢”事实同被召回时，最相关的排第一，
+        模型取第一条就不会答错。教学与 test_nm_no_hard_answer 共用
+        四条事实（重复教走 C-5 duplicate，不影响）。"""
+        for message in ("我喜欢喝咖啡", "我喜欢看《三体》",
+                        "我喜欢用华为手机", "我喜欢跑步"):
+            status, body = _http(PORT, "/chat", {"message": message},
+                                 timeout=CHAT_TIMEOUT)
+            self.assertEqual(status, 200, body)
+        status, body = _http(PORT, "/chat", {"message": "我喜欢喝什么"},
+                             timeout=CHAT_TIMEOUT)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["model"], "ollama-local", body)
+        self.assertTrue(body["memory_recalled"], body)
+        self.assertEqual(body["memory_recalled"][0], "用户喜欢喝咖啡",
+                         body)
+
     def test_usage_audit_after_real_calls(self):
         _, before_health = _http(PORT, "/health")
         before_total = before_health["usage_audit"]["total"]
@@ -670,6 +783,46 @@ class TestChatLive(unittest.TestCase):
         audit = health["usage_audit"]
         self.assertTrue(audit["ok"], audit)
         self.assertEqual(audit["total"], before_total + 1)
+
+
+class TestNMSmallBase(unittest.TestCase):
+    """N-M 小库：种子广州 + 只教绿茶。没教过的“吃什么”要拦，
+    好问题“住在哪里”不能拦（覆盖检查兜底）。独立临时服务，
+    不碰 TestChatLive 的共享库。"""
+
+    def test_small_base_blocks_nm_but_not_good_question(self):
+        tmp, dest = _make_temp_copy("jarvis-int-1-nm-small-")
+        try:
+            _cleanup_test_data(dest)
+            mem = _db_in(dest)
+            res = mem.add_fact(SEED_FACT_TEXT, "fact", 0.9, "user_stated",
+                               "test-seed", fact_id=SEED_FACT_ID)
+            assert res.get("status") == "verified", res
+            proc = _start_server(NM_SMALL_PORT, dest)
+            try:
+                status, body = _http(NM_SMALL_PORT, "/chat",
+                                     {"message": "我喜欢喝绿茶"},
+                                     timeout=CHAT_TIMEOUT)
+                self.assertEqual(status, 200, body)
+                for _ in range(3):
+                    status, body = _http(
+                        NM_SMALL_PORT, "/chat",
+                        {"message": "我喜欢吃什么"}, timeout=CHAT_TIMEOUT)
+                    self.assertEqual(status, 200, body)
+                    self.assertEqual(body["reply"], "不知道", body)
+                    self.assertEqual(body.get("memory_gate"),
+                                     "no_relevant_fact", body)
+                status, body = _http(NM_SMALL_PORT, "/chat",
+                                     {"message": "我住在哪里"},
+                                     timeout=CHAT_TIMEOUT)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body["model"], "ollama-local", body)
+                self.assertEqual(body["memory_recalled"], [SEED_FACT_TEXT],
+                                 body)
+            finally:
+                _stop_server(proc)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestChatDeadOllama(unittest.TestCase):

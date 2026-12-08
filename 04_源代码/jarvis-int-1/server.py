@@ -10,7 +10,8 @@ config.yaml 保持 stub 出厂默认不动（冻结回归用）；本服务不�
 网关与 MemoryStore 的规则保证），再按与用户消息共享的 2 字子串过滤
 （bigram，排除模板前缀“用户”，上限 5 条），注入 prompt。召回时
 verified 优先于 provisional（网关返回按 created_at 排，不排序会
-把 verified 挤出 5 条上限）。
+把 verified 挤出 5 条上限）。重叠度排序与 N-M 门控见 score_facts /
+_has_uncovered_content（第五修复轮）。
 
 聊天只走本地 Ollama（logical=local），不回落云端；Stub/降级一律 503，
 不拿假回复冒充。服务层强制 model == "ollama-local"（S-1）：即使
@@ -44,6 +45,7 @@ cost_usd 取 Router 返回的实际值；/health 的 ok 反映真实状态
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -102,6 +104,22 @@ CORE = CFG = MEMORY = ROUTER = GATEWAY = BOOT = None
 # 召回过滤：跳过空白与标点构成的 bigram。
 _SKIP_CHARS = set(" \t\r\n，。！？、；：,.!?;:'\"()[]{}<>【】「」『』《》·~`@#$%^&*+=|\\/")
 
+# N-M（第五修复轮）：召回按重叠度排序 + 低重叠提问走“不知道”。
+# 动机：bigram“任意共享即召回”会把全部“喜欢…”事实召进 prompt，
+# 没教过的“我喜欢吃什么”只共享通用动词“喜欢”，0.5b 照样硬挑一条
+# （绿茶）作答；prompt 侧 Q-C 修 2/3 但把“住在哪里”也答错 1/3，
+# 故改在召回侧拦。
+# 阈值 1.0（自然对数）：单个共享词须出现在至多约 37% 的事实里才算
+# 证据（log(N/df) >= 1 当且仅当 df <= N/e）；校准见
+# tests/test_int_1.py 的 N-M 用例（探针库、单事实库、双事实库、
+# 全库同词库四组）。
+OVERLAP_THRESHOLD = 1.0
+# N-M 门控：提问里除疑问词/代词/标点外的内容字（_QUESTION_WORDS 的
+# 全部单字 + 我/你 + _SKIP_CHARS）。覆盖检查见 _has_uncovered_content。
+_GATE_IGNORE_CHARS = (
+    set("".join(_QUESTION_WORDS)) | {"我", "你"} | _SKIP_CHARS
+)
+
 
 def build_stack():
     """Core.boot()（live 配置）+ Router + Gateway + MemoryStore。"""
@@ -147,19 +165,20 @@ def _message_bigrams(message: str) -> set[str]:
     return out
 
 
-def filter_facts_by_bigrams(message: str, facts: list[dict],
-                            limit: int = MAX_RECALL) -> list[dict]:
-    """纯函数：按与消息共享的 2 字子串过滤事实（上限 limit 条）。
+def score_facts(message: str, facts: list[dict]
+                ) -> list[tuple[dict, float]]:
+    """纯函数：给事实按与消息的重叠度打分并排序（高分在前）。
 
-    S-3 附带：先按状态排 verified 在前（stable 排序，同状态保持
-    网关返回顺序），再过滤截断——否则网关按 created_at 返回时，
-    早建的 provisional 会把 verified 挤出 5 条上限。
+    先按 S-3 的 verified 优先排、按文本去重（C-5），再对每条事实
+    算 idf 加权重叠分：score = sum(log(N/df(bg)))，对共享的每个
+    bigram 求和；N 为去重后事实数，df(bg) 为含该 bigram 的事实数。
+    通用动词（df 大）权重小、专指词（df 小）权重大；N=1 或全库同词
+    时 idf 为 0，排序退化为 verified 优先 + 原顺序。
+    只返回共享 >=1 个 bigram 的事实（不过滤其它；调用方截断）。
+    同分时 verified 优先、同状态保持原顺序（stable）。
     """
     ranked = sorted(
         facts, key=lambda f: 0 if f.get("status") == "verified" else 1)
-    bigrams = _message_bigrams(message)
-    if not bigrams:
-        return []
     # C-5：同一事实文本只留一条。重复陈述会产生多行相同文本的
     # 事实行，召回时占掉 5 条上限；去重保持 verified 优先的顺序
     # （同一文本有 verified 与 provisional 时留 verified）。
@@ -171,17 +190,81 @@ def filter_facts_by_bigrams(message: str, facts: list[dict],
             continue
         seen.add(text)
         deduped.append(f)
-    return [f for f in deduped
-            if any(bg in f.get("text", "") for bg in bigrams)][:limit]
+    n = len(deduped)
+    msg_bigrams = _message_bigrams(message)
+    if n == 0 or not msg_bigrams:
+        return []
+    bigram_sets = [_message_bigrams(f.get("text", "")) for f in deduped]
+    doc_freq: dict[str, int] = {}
+    for bset in bigram_sets:
+        for bg in bset:
+            doc_freq[bg] = doc_freq.get(bg, 0) + 1
+    scored: list[tuple[dict, float, int]] = []
+    for idx, (f, bset) in enumerate(zip(deduped, bigram_sets)):
+        shared = msg_bigrams & bset
+        if not shared:
+            continue
+        score = sum(math.log(n / doc_freq[bg]) for bg in shared)
+        scored.append((f, score, idx))
+    scored.sort(key=lambda item: (
+        -item[1],
+        0 if item[0].get("status") == "verified" else 1,
+        item[2]))
+    return [(f, s) for f, s, _ in scored]
+
+
+def filter_facts_by_bigrams(message: str, facts: list[dict],
+                            limit: int = MAX_RECALL) -> list[dict]:
+    """纯函数：按与消息共享的 2 字子串过滤事实（上限 limit 条）。
+
+    S-3 附带：先按状态排 verified 在前（stable 排序，同状态保持
+    网关返回顺序），再过滤截断——否则网关按 created_at 返回时，
+    早建的 provisional 会把 verified 挤出 5 条上限。
+    N-M（第五修复轮）：改按重叠度排序（score_facts）：共享词越专指
+    分越高，同分时 verified 优先；只留共享 >=1 个 bigram 的事实。
+    """
+    return [f for f, _ in score_facts(message, facts)][:limit]
+
+
+def _has_uncovered_content(message: str, facts: list[dict]) -> bool:
+    """纯函数：N-M 门控的第二信号。提问里除疑问词/代词/标点外的
+    内容字，是否有一个在全部事实文本里都不出现。
+
+    只有重叠分和覆盖检查同时不通过才拦（见 do_POST）：单用重叠分
+    会在 N=2 小库（log2 约 0.69 < 1.0）或全库同词（idf=0）时拦掉
+    好问题（“我住在哪里”只有一个 verified 广州时分为 0）；单用
+    覆盖检查会拦掉“住在哪个城市”（城市二字不在事实里）这类好问题。
+    两信号同时不通过才说明：既无专指事实、提问又问到了库里完全
+    没提到的内容——此时硬答必是瞎猜。
+    """
+    if not facts:
+        return False
+    known = "".join(f.get("text", "") for f in facts)
+    for ch in message:
+        if ch in _GATE_IGNORE_CHARS:
+            continue
+        if ch not in known:
+            return True
+    return False
+
+
+def recall_scored(message: str
+                  ) -> tuple[list[dict], float, list[dict]]:
+    """经网关召回全部事实，返回（按重叠度排好的召回事实，最高分，
+    全部事实）。最高分供 N-M 门控用；全部事实供覆盖检查用。"""
+    out = GATEWAY.execute("memory-recall", {}, actor="chat")
+    if not out.get("executed"):
+        return [], 0.0, []
+    facts = (out.get("result") or {}).get("facts") or []
+    scored = score_facts(message, facts)
+    best = scored[0][1] if scored else 0.0
+    return [f for f, _ in scored][:MAX_RECALL], best, facts
 
 
 def recall_facts(message: str) -> list[dict]:
     """经网关召回当前事实，再按共享 bigram 过滤（上限 5 条）。"""
-    out = GATEWAY.execute("memory-recall", {}, actor="chat")
-    if not out.get("executed"):
-        return []
-    facts = (out.get("result") or {}).get("facts") or []
-    return filter_facts_by_bigrams(message, facts)
+    facts, _, _ = recall_scored(message)
+    return facts
 
 
 def build_prompt(message: str, facts: list[dict]) -> str:
@@ -423,7 +506,27 @@ class Handler(BaseHTTPRequestHandler):
         # 持同一把全局锁串行化，日志与库的读-改-写不被并发打断。
         with _CHAT_LOCK:
             # 读路径：召回 → 注入 prompt。
-            facts = recall_facts(message)
+            facts, best_score, all_facts = recall_scored(message)
+            # N-M 门控（第五修复轮）：提问且召回了事实、但最高分低于
+            # 阈值、且提问问到了库里完全没提到的内容时，不硬答：
+            # 直接回“不知道”，不调模型、不注入、不写记忆。
+            # 两信号须同时不通过（见 _has_uncovered_content）；
+            # 召回为空时走老路原样透传（通用提问靠模型自己答）。
+            if (_is_question(message) and facts
+                    and best_score < OVERLAP_THRESHOLD
+                    and _has_uncovered_content(message, all_facts)):
+                self._send(200, {
+                    "reply": "不知道",
+                    "model": "none",
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "latency_ms": 0,
+                    "cost_usd": 0.0,
+                    "memory_recalled": [],
+                    "memory_write": None,
+                    "memory_gate": "no_relevant_fact",
+                })
+                return
             prompt = build_prompt(message, facts)
             try:
                 result = ROUTER.complete("local", prompt)
