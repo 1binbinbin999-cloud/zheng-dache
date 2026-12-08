@@ -927,3 +927,13 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 聊天服务：服务重起于约 12:39 CST（setsid 形式，PID 20056，第 23 次的教训）；/health 当即 ok=true。第一次 /chat 在先行恢复时通过（6.9 秒，未触发 model_unavailable）；我本次核实调用 12:40 CST 也一次通过（服务端 latency 5.389 秒，curl 全程 5.6 秒；curl 超时设 180 秒）。model_unavailable 的教训仍保留——若报该错，先看 `ollama ps` 确认模型是否在加载，在加载就等一会儿重试，不要反复重启服务或重拉模型。
 - 验证：/health ok=true、router_mode=live、model_present=true（models 列有 nomic-embed-text:latest、qwen2.5:7b、qwen2.5:0.5b）；/chat 实测“你好，请用一句话介绍你自己”→“我是来自阿里云的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 5.4s，$0）；`ollama ps` 见 qwen2.5:0.5b a8b0c5157701 在跑（486MB，100% CPU）。根盘剩 2.0G。
 - 本轮小教训：先行恢复的服务没撑过一小时就停了，疑似普通 nohup 起法被会话清理杀掉；重起务必用 setsid 形式。J1 第五修复轮的文件（server.py、tests/test_int_1.py、集成轮-J1-记录.md）全程未动、未提交——用户 2026-12-04 12:32 定“先不发”，本次只提交 README.md。
+
+## 换机重起补充（2026-12-08 约 15:51 换机，约 16:22 恢复完成）
+
+- 注意：本次恢复中途换机一次。第一台机（machine-id 8304aa0fa8da4168acd8a42bb8a85a8e，boot 约 06:11 UTC）上已装好 Ollama、验过 0.5b、7b 拉到约 19%，约 07:51 UTC 换机，恢复中断、根盘清空；本次直接在当前新机（machine-id fdef9db81df64e359197f6bcd9c16dff，boot 07:51 UTC）上从头恢复。两台机的序号均未核实，不编；本次也不编序号。
+- zstd：apt 缓存里已有 zstd_1.5.5+dfsg2-2ubuntu0.1 的 deb，dpkg-deb -x 取出即用，全程没走 apt（当时 os-intent 重放进程占着 apt 锁）。教训：apt 缓存（/var/cache/apt/archives）随 /home 存活，换机后还在，先查缓存再想别的办法。
+- 其余老步骤一次走通：本地包 sha256 已验 1df9d622…，zstd -dc 流式解压到 /usr/local，Ollama 0.40.17；useradd 按官方形式一次建对（useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama，带 -m -d）；systemd 服务 + 代理 drop-in（取自 /etc/environment），服务第一次起就 active；0.5b 家目录拷回并 chown -R ollama:ollama。
+- 与之前相同：这次 tar 包解出来的 /usr/local/lib/ollama 权限又是 770，起服务前 chmod 755 修掉，之后 ollama 用户跑 llama-server --version（0.9.0-dev）一次通过。教训不变：每次装完先看权限、先以 ollama 用户跑一次 llama-server --version 再往下走，别赌。
+- 磁盘：这次根盘开局剩 7.5G，装完 Ollama 后剩 5.6G；拉模型前先清了 cuda_v12/v13 + vulkan（约 2.4G，清之前核过 /dev/nvidia* 与 /proc/driver/nvidia 均不存在），清后 df 一度只显示 5.7G、过一会儿才回到 7.5G——overlay 记账有延迟，别被单次读数吓到（第 28 次的抖动教训）。拉取期间未重启 ollama 服务（第 15 次教训）。
+- 模型：qwen2.5:0.5b a8b0c5157701（家目录拷回，397MB）、qwen2.5:7b 845dbda0ea48（4.7GB，重拉，约 28 分钟，约 2.6–3.6 MB/s）、nomic-embed-text 0a109f422b47（274MB，重拉，约 90 秒），digest 与 S2-4 一致；ollama list 三模型齐全。注意：7b 的 partial 文件是稀疏文件，看 du 才是真实进度。
+- 聊天服务：三模型齐后才起（默认模型现为 0.5b，2026-12-01 J1 决定改走快速档；7b 未到之前起服务 /chat 会报 503），setsid 形式（第 23 次的教训）。验证：/health ok=true、model_present=true（三模型在列）；/chat 实测“你好，请用一句话介绍你自己”→“我是来自阿里云的超大规模语言模型，我叫通义千问。”（model=ollama-local，tokens 35/18，耗时 3.8s，$0）；又验一次“你好”→正常回复（30/19 token，1.1s，$0）；ollama ps 见 qwen2.5:0.5b 在跑（486MB，100% CPU）。根盘剩 2.0G。
