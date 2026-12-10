@@ -981,3 +981,12 @@ curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
 - 磁盘时序：开局根盘剩 7.4G，装完 Ollama 后剩 5.5G；拉模型前先清了 cuda_v12/v13 + vulkan（约 2.4G，清之前核过 /dev/nvidia* 与 /proc/driver/nvidia 均不存在），清后剩 7.3G 再拉。拉取期间未重启 ollama 服务。QEMU 同花顺模拟电脑并行运行未受影响，7b 只落盘未加载（聊天走 0.5b 快速档）。
 - 模型：qwen2.5:0.5b a8b0c5157701（家目录拷回，380M）、qwen2.5:7b 845dbda0ea48（4.7GB，重拉，约 28 分钟，约 2.5 MB/s）、nomic-embed-text 0a109f422b47（274MB，重拉，约 2 分钟），digest 与 S2-4 基线一致；`ollama list` 三模型齐全。7b 的 partial 文件是稀疏文件，看 du 才是真实进度。
 - 聊天服务：7b 拉取期间先起（0.5b 快速档，不动 Ollama 服务），setsid 形式；起服务 exec 报 output_drain_timeout 为已知现象，/health 当即 ok。验证：/health ok=true、model_present=true（三模型在列）；/chat 实测"你好，请用一句话介绍你自己"→"我是来自阿里云的超大规模语言模型，我叫通义千问。"（model=ollama-local，tokens 35/18，耗时 6.6s，$0），三模型齐后又验"你好"→正常回复（30/19 token，13.5s，$0）。根盘剩 1.5G。
+
+## 换机重起补充（2026-12-11 约 02:38 CST 换机，约 03:11 CST 恢复完成）
+
+- 本次换机时间按本机 boot（2026-12-10 18:38 UTC）计。01:59 验通的恢复（提交 ab9b371）随本次换机清零，GitHub 上的提交未受影响。
+- 老步骤一次走通：本地包 sha256 已验 1df9d622…；zstd 本次没装，`dpkg-deb -x /var/cache/apt/archives/zstd_1.5.5+dfsg2-2ubuntu0.1_amd64.deb` 取回 1.5.5，全程没走 apt；`zstd -dc` 流式解压到 /usr/local，Ollama 0.40.17；useradd 按官方形式一次建对（uid 999，另加 video/render 组）；systemd 服务 + 代理 drop-in（取自 /etc/environment），服务第一次起就 active；0.5b 家目录拷内容（blobs+manifests）并 `chown -R ollama:ollama`，`ollama list` 当即见到。
+- 这次 tar 包解出来的 `/usr/local/lib/ollama` 权限又是 770，起服务前 `chmod 755` 修掉，ollama 用户跑 llama-server --version（0.9.0-dev）一次通过。教训不变：每次装完先看权限、先以 ollama 用户跑一次 llama-server --version 再往下走，别赌。
+- 磁盘时序：开局根盘剩 7.5G，装完 Ollama 后剩 5.5G；拉模型前先清 cuda_v12/v13 + vulkan（清之前核过 /dev/nvidia* 与 /proc/driver/nvidia 均不存在），清后剩 7.1G 再拉。拉取期间未重启 ollama 服务。QEMU 同花顺模拟电脑并行运行未受影响，7b 只落盘未加载（聊天走 0.5b 快速档）。
+- 模型：qwen2.5:0.5b（家目录拷回，397MB，模型层 digest a8b0c5157701 与基线一致）、qwen2.5:7b 845dbda0ea48（4.7GB，重拉约 30 分钟）、nomic-embed-text 0a109f422b47（274MB，重拉），digest 与 S2-4 基线一致；`ollama list` 三模型齐全。7b 的 partial 文件是稀疏文件，看 du 才是真实进度。
+- 聊天服务：0.5b 就位后、7b 拉取前先起（0.5b 快速档，配置未改），setsid 形式；起服务 exec 报 output_drain_timeout 为已知现象，/health 当即 ok。验证：/health ok=true、model_present=true（三模型在列）；/chat 实测"你好，请用一句话介绍你自己"→"我是来自阿里云的超大规模语言模型，我叫通义千问。"（model=ollama-local，tokens 35/18，耗时 12.2s，$0），三模型齐后又验"你好"→"你好！很高兴能与你交流。有什么问题或需要帮助的吗？"（30/17 token，12.1s，$0）。`ollama ps` 只见 0.5b（486MB，100% CPU），7b 未加载。根盘剩 1.6G。
